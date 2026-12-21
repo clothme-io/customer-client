@@ -65,6 +65,7 @@ export function SizeResultsView() {
   );
   const [progress, setProgress] = useState("Calculating your sizes…");
   const [percent, setPercent] = useState(0);
+  const [retakeRequired, setRetakeRequired] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<Result | null>(null);
 
@@ -72,6 +73,7 @@ export function SizeResultsView() {
     let cancelled = false;
     const controller = new AbortController();
     setError("");
+    setRetakeRequired(false);
     async function run() {
       try {
         const key = await sizeIdentity();
@@ -98,6 +100,7 @@ export function SizeResultsView() {
             if (cancelled) return;
             setPercent(body.percent || 0);
             setProgress(body.message || "Calculating measurements…");
+            if (body.code === "WAIST_ABOVE_STOMACH") setRetakeRequired(true);
             if (!poll.ok)
               throw new Error(body.message || "Could not calculate sizes");
             if (body.state === "complete" && body.result) {
@@ -171,6 +174,7 @@ export function SizeResultsView() {
         {error ? (
           <>
             <p className={shell.error}>{error}</p>
+            {!retakeRequired && <>
             <p className={shell.muted}>
               Your existing job will be checked again without submitting new
               photos.
@@ -182,6 +186,7 @@ export function SizeResultsView() {
             >
               Resume
             </button>
+            </>}
             <Link
               className={shell.button}
               href="/account/size/capture"

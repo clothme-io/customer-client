@@ -115,3 +115,11 @@ test("readiness requires a saved primary size, not mock ok or old measurements",
     true,
   );
 });
+
+test("a rejected capture requires new photos", () => {
+  const error = { code: "WAIST_ABOVE_STOMACH", message: "Retake both photos in close-fitting clothes." };
+  const reply = normalizeSizeReply({ error }, 422, "generateResult");
+  assert.equal(reply.message, error.message);
+  assert.equal(reply.code, error.code);
+  assert.equal(reply.state, "failed");
+});

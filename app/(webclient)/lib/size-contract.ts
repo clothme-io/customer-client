@@ -4,6 +4,7 @@ export type SizeOperation =
 export type SizeReply = {
   status: number;
   state: "processing" | "complete" | "failed";
+  code?: string;
   taskId?: string;
   predictionId?: string;
   percent: number;
@@ -29,6 +30,7 @@ export function normalizeSizeReply(
     typeof body.error === "string" ? body.error : body.error?.message;
   const fail = (message: string, code = 502): SizeReply => ({
     status: code,
+    ...(body.error?.code === "WAIST_ABOVE_STOMACH" ? { code: "WAIST_ABOVE_STOMACH" } : {}),
     state: "failed",
     percent: 0,
     message,
