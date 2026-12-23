@@ -165,7 +165,9 @@ export async function POST(request: Request) {
       const message =
         status === 429
           ? "Too many sizing attempts. Please try again later."
-          : error instanceof Error ? error.message : "Guest setup failed";
+          : error instanceof Error
+            ? error.message
+            : "Guest setup failed";
       return NextResponse.json({ message }, { status });
     }
   }
@@ -204,6 +206,16 @@ export async function POST(request: Request) {
   const path = isSignup ? "/v1/auth/email/signup" : "/v1/auth/email/signin";
   const payload: Record<string, unknown> = { email, password };
 
+  if (isSignup) {
+    const firstName =
+      typeof body.firstName === "string" ? body.firstName.trim() : "";
+    if (!firstName || firstName.length > 100)
+      return NextResponse.json(
+        { message: "Enter your first name." },
+        { status: 400 },
+      );
+    payload.firstName = firstName;
+  }
   if (isSignup && current?.authLevel === "guest") {
     payload.linkExistingGuest = true;
     payload.accountId = current.accountId;

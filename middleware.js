@@ -14,6 +14,9 @@ const WEBCLIENT_PATHS = [
   "/product",
   "/brand",
   "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
   "/checkout",
 ];
 
