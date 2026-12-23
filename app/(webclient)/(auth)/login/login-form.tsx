@@ -81,6 +81,20 @@ export function LoginForm() {
       >
         {pending ? "Signing in…" : "Log in"}
       </button>
+      <p
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          marginTop: 16,
+        }}
+      >
+        <a
+          href={"/register?next=" + encodeURIComponent(safeInternalPath(next))}
+        >
+          Create account
+        </a>
+        <a href="/forgot-password">Forgot password?</a>
+      </p>
     </form>
   );
 }

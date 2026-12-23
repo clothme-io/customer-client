@@ -5,6 +5,7 @@ import { Analytics } from "../../../src/components/Analytics";
 function RouteAnalytics() {
   const pathname = usePathname();
   const search = useSearchParams();
+  if (pathname?.startsWith("/reset-password")) return null;
   return (
     <Analytics path={`${pathname || "/"}${search?.size ? `?${search}` : ""}`} />
   );

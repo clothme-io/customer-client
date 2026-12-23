@@ -252,6 +252,7 @@ export function CheckoutView({
   const defaultAddress = addresses.find((row) => row.isDefault) || addresses[0];
   const [addressId, setAddressId] = useState(defaultAddress?.addressId || "");
   const [email, setEmail] = useState(contactEmail);
+  const [firstName, setFirstName] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showSignIn, setShowSignIn] = useState(false);
@@ -292,14 +293,19 @@ export function CheckoutView({
         router.push("/account/size/policy");
         return;
       }
-      if (!isRegistered && password.trim()) {
+      if (!isRegistered && showPassword) {
+        if (!firstName.trim() || password.length < 8 || password.length > 128)
+          throw new Error(
+            "Enter your first name and a password of 8 to 128 characters.",
+          );
         const auth = await fetch("/api/webclient/session", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "signup",
             email: trimmedEmail,
-            password: password.trim(),
+            firstName: firstName.trim(),
+            password,
           }),
         });
         const authBody = await auth.json().catch(() => ({}));
@@ -514,6 +520,15 @@ export function CheckoutView({
                 Add a password to open this order and your sizes in the ClothME
                 app.
               </p>
+              <label className={shell.field}>
+                First name
+                <input
+                  autoComplete="given-name"
+                  maxLength={100}
+                  value={firstName}
+                  onChange={(event) => setFirstName(event.target.value)}
+                />
+              </label>
               <label className={shell.field}>
                 Password
                 <input
