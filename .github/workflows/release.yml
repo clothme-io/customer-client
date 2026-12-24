@@ -81,7 +81,25 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: sha_tag
-        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        run: echo "tag=sha-${GITHUB_SHA}-r${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Refuse existing GHCR release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.sha_tag.outputs.tag }}
+          IMAGES: ${{ env.IMAGE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^sha-[a-f0-9]{40}-r[0-9]+-a[0-9]+(-dev|-prod)?$ ]] || exit 1
+          for image in $IMAGES; do
+            name=${image#ghcr.io/}
+            [[ "$name" == */* ]] || name="clothme-io/$name"
+            [[ "$name" =~ ^clothme-io/[a-z0-9_-]+$ ]] || exit 1
+            token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$name:pull" | jq -er '.token')
+            echo "::add-mask::$token"
+            status=$(curl -sSI -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" "https://ghcr.io/v2/$name/manifests/$TAG")
+            [[ "$status" == 404 ]] || { echo "::error::Refusing push for $name ($status)"; exit 1; }
+          done
+
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
@@ -98,6 +116,8 @@ jobs:
 
   # Branch-only recovery release. No migrations or direct cluster access.
   bump-dev:
+    env:
+      GH_TOKEN: ${{ github.token }}
     needs: [test, build]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/dev-recovery-build' && inputs.promote_to == 'dev' && inputs.action == 'deploy' && inputs.image_tag == ''
     runs-on: ubuntu-latest
@@ -116,14 +136,7 @@ jobs:
           IFS=',' read -ra OVERLAYS <<< "${{ env.OVERLAY_PATHS_DEV }}"
           for rel in "${OVERLAYS[@]}"; do
             file="infra/${rel}/kustomization.yaml"
-            python3 - "$file" "$TAG" <<'PY'
-          import re, sys
-          path, tag = sys.argv[1], sys.argv[2]
-          text = open(path, encoding="utf-8").read()
-          text = re.sub(r"newTag:\s*\S+", f"newTag: {tag}", text, count=1)
-          open(path, "w", encoding="utf-8").write(text)
-          print(f"Updated {path} -> {tag}")
-          PY
+            python3 infra/scripts/releases/pin.py pin "$file" "$TAG"
           done
 
       - name: Commit and push
@@ -133,7 +146,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$OVERLAY_PATHS_DEV/kustomization.yaml"
+          git add -- "$OVERLAY_PATHS_DEV/kustomization.yaml" scripts/releases/images.json
           if git diff --cached --quiet; then
             echo "::notice::Dev app tag already at $TAG"
             exit 0
