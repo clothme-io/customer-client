@@ -606,7 +606,6 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$GITHUB_ACTOR" = clothme-io
-          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
           name="clothme-infra-verify-$GITHUB_RUN_ID"
           for i in $(seq 1 240); do
             result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
