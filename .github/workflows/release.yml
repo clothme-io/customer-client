@@ -26,6 +26,7 @@ on:
         type: choice
         options:
           - deploy
+          - verify-auth
           - rollback
           - rollback-fast
         default: deploy
@@ -252,7 +253,7 @@ jobs:
           push: true
           tags: ${{ env.IMAGE_REPOSITORY }}:${{ steps.sha_tag.outputs.tag }}
 
-  bump-dev-migrate:
+  bump-dev:
     needs: [test, build]
     if: |
       always() &&
@@ -263,254 +264,40 @@ jobs:
         (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy' && inputs.promote_to == 'dev')
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      checks: read
+    name: clothme-request-v1 dev ${{ inputs.image_tag || needs.build.outputs.image_tag }}
     outputs:
-      image_tag: ${{ steps.tag.outputs.value }}
-      job_name: ${{ steps.bump.outputs.job_name }}
-    env:
-      GH_TOKEN: ${{ github.token }}
+      image_tag: ${{ inputs.image_tag || needs.build.outputs.image_tag }}
     steps:
-      - name: Resolve image tag
-        id: tag
-        run: |
-          if [ -n "$MANUAL_TAG" ]; then
-            [[ "$MANUAL_TAG" =~ ^sha-[0-9a-f]{7,40}(-r[0-9]+-a[0-9]+)?(-dev|-prod)?$ ]] || exit 1
-            echo "value=$MANUAL_TAG" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${{ needs.build.outputs.image_tag }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Require INFRA_REPO_PAT
+      - name: Await authenticated infrastructure result
         env:
-          INFRA_REPO_PAT: ${{ secrets.INFRA_REPO_PAT }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.image_tag || needs.build.outputs.image_tag }}
         run: |
-          if [ -z "$INFRA_REPO_PAT" ]; then
-            echo "::error::Secret INFRA_REPO_PAT is missing or empty on clothme-io/customer-client."
-            echo "::error::Create a GitHub PAT with access to clothme-io/clothme_infra_kube (Contents: Read and Write),"
-            echo "::error::then add it as a repository secret named INFRA_REPO_PAT."
-            exit 1
-          fi
-
-      - name: Validate infrastructure credential
-        env:
-          INFRA_REPO_PAT: ${{ secrets.INFRA_REPO_PAT }}
-        run: |
-          python3 - <<'PYCODE'
-          import os, urllib.request, urllib.error
-          token = os.environ.get("INFRA_REPO_PAT", "")
-          if token != token.strip() or any(c.isspace() for c in token):
-              raise SystemExit("::error::INFRA_REPO_PAT contains whitespace. Save only the generated secret value.")
-          if not token.startswith(("github_pat_", "ghp_")):
-              raise SystemExit("::error::INFRA_REPO_PAT is not a GitHub personal access token value. Save the generated secret, not its name or ID.")
-          request = urllib.request.Request(
-              "https://api.github.com/repos/clothme-io/clothme_infra_kube",
-              headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "User-Agent": "clothme-release"},
-          )
-          try:
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  print("Infrastructure credential authenticated; repository is accessible.")
-          except urllib.error.HTTPError as error:
-              raise SystemExit(f"::error::Infrastructure credential validation returned HTTP {error.code}. Check token validity, repository access, and owner approval.")
-          PYCODE
-
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Bump dev migrate image + Job name
-        id: bump
-        env:
-          TAG: ${{ steps.tag.outputs.value }}
-          OVERLAY: ${{ env.MIGRATE_OVERLAY_DEV }}
-          ENV_NAME: dev
-        run: |
-          kustomization="infra/${OVERLAY}/kustomization.yaml"
-          patch="infra/${OVERLAY}/patch-job-name.yaml"
-          python3 - "$kustomization" "$patch" "$TAG" "$ENV_NAME" <<'PY'
-          import os, re, sys
-          kust, patch_path, tag, env = sys.argv[1:5]
-          import subprocess
-          subprocess.run(["python3", "infra/scripts/releases/pin.py", "pin", kust, tag], check=True)
-
-          patch = open(patch_path, encoding="utf-8").read()
-          m = re.search(rf"customer-client-web-migrate-{re.escape(env)}-rel-(\d+)", patch)
-          if not m:
-              raise SystemExit(f"Could not find customer-client-web-migrate-{env}-rel-N in {patch_path}")
-          cur = int(m.group(1))
-          nxt = cur + 1
-          job = f"customer-client-web-migrate-{env}-rel-{nxt}"
-          patch = patch.replace(f"customer-client-web-migrate-{env}-rel-{cur}", job)
-          patch = re.sub(
-              r'(path: /metadata/labels/clothme\.io~1cms-migrate-release\n\s*value: )"\d+"',
-              rf'\1"{nxt}"',
-              patch,
-              count=1,
-          )
-          open(patch_path, "w", encoding="utf-8").write(patch)
-          print(f"Bumped migrate Job {env} rel-{cur} -> rel-{nxt}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"job_name={job}\n")
-          PY
-
-      - name: Commit and push
-        working-directory: infra
-        env:
-          TAG: ${{ steps.tag.outputs.value }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Dev migrate already at $TAG"
-            exit 0
-          fi
-          git commit -m "migrate(${{ env.APP_NAME }}): $TAG -> dev"
-          git push origin "${{ env.INFRA_BRANCH }}"
-
-  wait-dev-migrate:
-    needs: [bump-dev-migrate]
-    if: needs.bump-dev-migrate.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Read release digest locks
-        uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: main
-          path: release-lock
-          persist-credentials: false
-          sparse-checkout: scripts/releases
-      - name: Setup kubectl
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-
-      - name: Configure dev kubeconfig
-        run: |
-          if [ -z "${{ secrets.CLOTHME_DEV_KUBECONFIG }}" ]; then
-            echo "::error::Set repository secret CLOTHME_DEV_KUBECONFIG (clothme-dev kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          echo "${{ secrets.CLOTHME_DEV_KUBECONFIG }}" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Wait for migrate Job Completed on clothme-dev
-        env:
-          TAG: ${{ needs.bump-dev-migrate.outputs.image_tag }}
-          JOB: ${{ needs.bump-dev-migrate.outputs.job_name }}
-        run: |
-          EXPECTED=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          echo "Waiting for Job $JOB with image $EXPECTED in namespace apps..."
-          for i in $(seq 1 90); do
-            PHASE=$(kubectl -n apps get job "$JOB" -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null || true)
-            FAILED=$(kubectl -n apps get job "$JOB" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)
-            IMAGE=$(kubectl -n apps get job "$JOB" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
-            POD_PHASE=$(kubectl -n apps get pods -l job-name="$JOB" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
-            SCHEDULED=$(kubectl -n apps get pods -l job-name="$JOB" -o jsonpath='{.items[0].status.conditions[?(@.type=="PodScheduled")].status}' 2>/dev/null || true)
-            echo "Attempt $i: job=$JOB image=$IMAGE complete=$PHASE failed=$FAILED pod=$POD_PHASE scheduled=$SCHEDULED"
-            if [ "$FAILED" = "True" ]; then
-              echo "::error::Migrate Job $JOB Failed"
-              kubectl -n apps logs "job/$JOB" --tail=80 || true
-              kubectl -n apps describe pods -l job-name="$JOB" || true
-              exit 1
-            fi
-            if [ "$SCHEDULED" = "False" ] && [ "$i" -ge 6 ]; then
-              echo "::error::Migrate pod for $JOB is unschedulable"
-              kubectl -n apps describe pods -l job-name="$JOB" || true
-              exit 1
-            fi
-            if [ "$PHASE" = "True" ] && [ "$IMAGE" = "$EXPECTED" ]; then
-              echo "::notice::Dev migrate Completed: $JOB ($EXPECTED)"
-              exit 0
-            fi
-            sleep 10
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
+          name="clothme-infra-dev-$GITHUB_RUN_ID"
+          for i in $(seq 1 240); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
+            case "$result" in
+              success) exit 0 ;;
+              ""|waiting) sleep 20 ;;
+              *) echo "::error::Infrastructure release verification failed"; exit 1 ;;
+            esac
           done
-          echo "::error::Timed out waiting for Completed Job $JOB ($EXPECTED)"
-          kubectl -n apps get job "$JOB" -o yaml || true
-          kubectl -n apps describe pods -l job-name="$JOB" || true
+          echo "::error::Timed out waiting for authenticated release"
           exit 1
-
-  bump-dev:
-    needs: [wait-dev-migrate, bump-dev-migrate]
-    if: needs.wait-dev-migrate.result == 'success'
-    runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ needs.bump-dev-migrate.outputs.image_tag }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Bump dev app image tags
-        env:
-          TAG: ${{ needs.bump-dev-migrate.outputs.image_tag }}
-        run: |
-          IFS=',' read -ra OVERLAYS <<< "${{ env.OVERLAY_PATHS_DEV }}"
-          for rel in "${OVERLAYS[@]}"; do
-            file="infra/${rel}/kustomization.yaml"
-            python3 infra/scripts/releases/pin.py pin "$file" "$TAG"
-          done
-
-      - name: Commit and push
-        working-directory: infra
-        env:
-          TAG: ${{ needs.bump-dev-migrate.outputs.image_tag }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Dev app tag already at $TAG"
-            exit 0
-          fi
-          git commit -m "deploy(${{ env.APP_NAME }}): $TAG -> dev"
-          git push origin "${{ env.INFRA_BRANCH }}"
 
   dev-wait-healthy:
     needs: [bump-dev]
     if: needs.bump-dev.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Setup kubectl
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-
-      - name: Configure dev kubeconfig
-        run: |
-          if [ -z "${{ secrets.CLOTHME_DEV_KUBECONFIG }}" ]; then
-            echo "::error::Set repository secret CLOTHME_DEV_KUBECONFIG (clothme-dev kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          echo "${{ secrets.CLOTHME_DEV_KUBECONFIG }}" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
       - name: Verify dev health endpoint
         run: |
           for i in $(seq 1 30); do
@@ -526,7 +313,7 @@ jobs:
           exit 1
 
   create-prod-deploy-issue:
-    needs: [dev-wait-healthy, bump-dev, bump-dev-migrate, build, test]
+    needs: [dev-wait-healthy, bump-dev, build, test]
     if: |
       always() &&
       (
@@ -652,269 +439,45 @@ jobs:
             });
             core.notice(`Opened rollback approval issue: ${issue.data.html_url}`);
 
-  bump-prod-migrate:
+  bump-prod:
     needs: [parse-approval-comment]
     if: |
       needs.parse-approval-comment.outputs.matched == 'true' &&
       needs.parse-approval-comment.outputs.decision == 'approved' &&
       needs.parse-approval-comment.outputs.stage == 'prod-deploy'
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      checks: read
+    name: clothme-request-v1 prod ${{ needs.parse-approval-comment.outputs.image_tag }}
     outputs:
       image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
-      job_name: ${{ steps.bump.outputs.job_name }}
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Verify dev still runs approved tag
+      - name: Await authenticated infrastructure result
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
         run: |
-          file="infra/fleet/bundles/apps/customer-client-web/overlays/dev/kustomization.yaml"
-          dev_tag=$(grep -E '^\s*newTag:' "$file" | head -1 | awk '{print $2}')
-          if [ "$dev_tag" != "$TAG" ]; then
-            echo "::error::Dev overlay is $dev_tag but approval is for $TAG"
-            exit 1
-          fi
-
-      - name: Bump prod migrate image + Job name
-        id: bump
-        env:
-          TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
-          OVERLAY: ${{ env.MIGRATE_OVERLAY_PROD }}
-          ENV_NAME: prod
-        run: |
-          kustomization="infra/${OVERLAY}/kustomization.yaml"
-          patch="infra/${OVERLAY}/patch-job-name.yaml"
-          python3 - "$kustomization" "$patch" "$TAG" "$ENV_NAME" <<'PY'
-          import os, re, sys
-          kust, patch_path, tag, env = sys.argv[1:5]
-          import subprocess
-          subprocess.run(["python3", "infra/scripts/releases/pin.py", "pin", kust, tag], check=True)
-
-          patch = open(patch_path, encoding="utf-8").read()
-          m = re.search(rf"customer-client-web-migrate-{re.escape(env)}-rel-(\d+)", patch)
-          if not m:
-              raise SystemExit(f"Could not find customer-client-web-migrate-{env}-rel-N in {patch_path}")
-          cur = int(m.group(1))
-          nxt = cur + 1
-          job = f"customer-client-web-migrate-{env}-rel-{nxt}"
-          patch = patch.replace(f"customer-client-web-migrate-{env}-rel-{cur}", job)
-          patch = re.sub(
-              r'(path: /metadata/labels/clothme\.io~1cms-migrate-release\n\s*value: )"\d+"',
-              rf'\1"{nxt}"',
-              patch,
-              count=1,
-          )
-          open(patch_path, "w", encoding="utf-8").write(patch)
-          print(f"Bumped migrate Job {env} rel-{cur} -> rel-{nxt}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"job_name={job}\n")
-          PY
-
-      - name: Commit and push
-        working-directory: infra
-        env:
-          TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Prod migrate already at $TAG"
-            exit 0
-          fi
-          git commit -m "migrate(${{ env.APP_NAME }}): $TAG -> prod"
-          git push origin "${{ env.INFRA_BRANCH }}"
-
-  wait-prod-migrate:
-    needs: [bump-prod-migrate]
-    if: needs.bump-prod-migrate.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Read release digest locks
-        uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: main
-          path: release-lock
-          persist-credentials: false
-          sparse-checkout: scripts/releases
-      - name: Setup kubectl
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-
-      - name: Configure prod kubeconfig
-        env:
-          PROD_KUBECONFIG: ${{ secrets.CLOTHME_PROD_KUBECONFIG }}
-        run: |
-          if [ -z "$PROD_KUBECONFIG" ]; then
-            echo "::error::Set repository secret CLOTHME_PROD_KUBECONFIG (clothme-prod kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          umask 077
-          printf '%s' "$PROD_KUBECONFIG" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          if ! kubectl --request-timeout=20s get jobs.batch -n "${{ env.ROLLOUT_NAMESPACE }}" -o name; then
-            echo "::error::Cannot read production jobs.batch. Check CLOTHME_PROD_KUBECONFIG credentials, Rancher access, and connectivity before retrying."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Wait for migrate Job Completed on clothme-prod
-        env:
-          TAG: ${{ needs.bump-prod-migrate.outputs.image_tag }}
-          JOB: ${{ needs.bump-prod-migrate.outputs.job_name }}
-        run: |
-          EXPECTED=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          echo "Waiting for Job $JOB with image $EXPECTED in namespace apps..."
-          for i in $(seq 1 90); do
-            PHASE=$(kubectl -n apps get job "$JOB" -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null || true)
-            FAILED=$(kubectl -n apps get job "$JOB" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)
-            IMAGE=$(kubectl -n apps get job "$JOB" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
-            POD_PHASE=$(kubectl -n apps get pods -l job-name="$JOB" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)
-            SCHEDULED=$(kubectl -n apps get pods -l job-name="$JOB" -o jsonpath='{.items[0].status.conditions[?(@.type=="PodScheduled")].status}' 2>/dev/null || true)
-            echo "Attempt $i: job=$JOB image=$IMAGE complete=$PHASE failed=$FAILED pod=$POD_PHASE scheduled=$SCHEDULED"
-            if [ "$FAILED" = "True" ]; then
-              echo "::error::Migrate Job $JOB Failed"
-              kubectl -n apps logs "job/$JOB" --tail=80 || true
-              kubectl -n apps describe pods -l job-name="$JOB" || true
-              exit 1
-            fi
-            if [ "$SCHEDULED" = "False" ] && [ "$i" -ge 6 ]; then
-              echo "::error::Migrate pod for $JOB is unschedulable"
-              kubectl -n apps describe pods -l job-name="$JOB" || true
-              exit 1
-            fi
-            if [ "$PHASE" = "True" ] && [ "$IMAGE" = "$EXPECTED" ]; then
-              echo "::notice::Prod migrate Completed: $JOB ($EXPECTED)"
-              exit 0
-            fi
-            sleep 10
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
+          name="clothme-infra-prod-$GITHUB_RUN_ID"
+          for i in $(seq 1 240); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
+            case "$result" in
+              success) exit 0 ;;
+              ""|waiting) sleep 20 ;;
+              *) echo "::error::Infrastructure release verification failed"; exit 1 ;;
+            esac
           done
-          echo "::error::Timed out waiting for Completed Job $JOB ($EXPECTED)"
-          kubectl -n apps get job "$JOB" -o yaml || true
-          kubectl -n apps describe pods -l job-name="$JOB" || true
+          echo "::error::Timed out waiting for authenticated release"
           exit 1
 
-  bump-prod:
-    needs: [wait-prod-migrate, bump-prod-migrate]
-    if: needs.wait-prod-migrate.result == 'success'
-    runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ needs.bump-prod-migrate.outputs.image_tag }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Bump prod app image tags
-        env:
-          TAG: ${{ needs.bump-prod-migrate.outputs.image_tag }}
-        run: |
-          IFS=',' read -ra OVERLAYS <<< "${{ env.OVERLAY_PATHS_PROD }}"
-          for rel in "${OVERLAYS[@]}"; do
-            file="infra/${rel}/kustomization.yaml"
-            python3 infra/scripts/releases/pin.py pin "$file" "$TAG"
-          done
-
-      - name: Commit and push
-        working-directory: infra
-        env:
-          TAG: ${{ needs.bump-prod-migrate.outputs.image_tag }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Prod app tag already at $TAG"
-            exit 0
-          fi
-          git commit -m "deploy(${{ env.APP_NAME }}): $TAG -> prod"
-          git push origin "${{ env.INFRA_BRANCH }}"
-
-  prod-wait-preview:
+  create-traffic-cutover-issue:
     needs: [bump-prod]
     if: needs.bump-prod.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Read release digest locks
-        uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: main
-          path: release-lock
-          persist-credentials: false
-          sparse-checkout: scripts/releases
-      - name: Setup kubectl and argo rollouts plugin
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64 -o kubectl-argo-rollouts
-          chmod +x kubectl-argo-rollouts
-          sudo mv kubectl-argo-rollouts /usr/local/bin/kubectl-argo-rollouts
-
-      - name: Configure prod kubeconfig
-        env:
-          PROD_KUBECONFIG: ${{ secrets.CLOTHME_PROD_KUBECONFIG }}
-        run: |
-          if [ -z "$PROD_KUBECONFIG" ]; then
-            echo "::error::Set repository secret CLOTHME_PROD_KUBECONFIG (clothme-prod kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          umask 077
-          printf '%s' "$PROD_KUBECONFIG" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          if ! kubectl --request-timeout=20s get rollouts.argoproj.io -n "${{ env.ROLLOUT_NAMESPACE }}" -o name; then
-            echo "::error::Cannot read production rollouts.argoproj.io. Check CLOTHME_PROD_KUBECONFIG credentials, Rancher access, and connectivity before retrying."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - uses: actions/checkout@v4
-        with:
-          path: web-release
-
-      - name: Wait for approved image and preview readiness
-        env:
-          TAG: ${{ needs.bump-prod.outputs.image_tag }}
-        run: |
-          expected=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          node web-release/scripts/verify-rollout.mjs preview "$expected"
-
-  create-traffic-cutover-issue:
-    needs: [prod-wait-preview, bump-prod]
-    if: needs.prod-wait-preview.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Open traffic cutover approval issue
@@ -961,69 +524,34 @@ jobs:
       needs.parse-approval-comment.outputs.decision == 'approved' &&
       needs.parse-approval-comment.outputs.stage == 'traffic-cutover'
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      checks: read
+    name: clothme-request-v1 promote ${{ needs.parse-approval-comment.outputs.image_tag }}
+    outputs:
+      image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
     steps:
-      - name: Read release digest locks
-        uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: main
-          path: release-lock
-          persist-credentials: false
-          sparse-checkout: scripts/releases
-      - name: Setup kubectl and argo rollouts plugin
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64 -o kubectl-argo-rollouts
-          chmod +x kubectl-argo-rollouts
-          sudo mv kubectl-argo-rollouts /usr/local/bin/kubectl-argo-rollouts
-
-      - name: Configure prod kubeconfig
+      - name: Await authenticated infrastructure result
         env:
-          PROD_KUBECONFIG: ${{ secrets.CLOTHME_PROD_KUBECONFIG }}
-        run: |
-          if [ -z "$PROD_KUBECONFIG" ]; then
-            echo "::error::Set repository secret CLOTHME_PROD_KUBECONFIG (clothme-prod kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          umask 077
-          printf '%s' "$PROD_KUBECONFIG" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          if ! kubectl --request-timeout=20s get rollouts.argoproj.io -n "${{ env.ROLLOUT_NAMESPACE }}" -o name; then
-            echo "::error::Cannot read production rollouts.argoproj.io. Check CLOTHME_PROD_KUBECONFIG credentials, Rancher access, and connectivity before retrying."
-            exit 1
-          fi
-
-      - uses: actions/checkout@v4
-        with:
-          path: web-release
-
-      - name: Verify approved preview before promotion
-        env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
         run: |
-          expected=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          node web-release/scripts/verify-rollout.mjs preview "$expected"
-
-      - name: Match approved digest before traffic cutover
-        env:
-          TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
-        run: |
-          expected=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          current=$(kubectl get rollout "$ROLLOUT_NAME" -n "$ROLLOUT_NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}')
-          test "$current" = "$expected" || { echo "::error::Stale approval or image mismatch"; exit 1; }
-      - name: Promote rollout
-        run: kubectl argo rollouts promote ${{ env.ROLLOUT_NAME }} -n ${{ env.ROLLOUT_NAMESPACE }}
-
-      - name: Verify approved image serves live traffic
-        env:
-          TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
-        run: |
-          expected=$(python3 release-lock/scripts/releases/pin.py expected "$IMAGE_REPOSITORY" "$TAG")
-          node web-release/scripts/verify-rollout.mjs active "$expected"
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
+          name="clothme-infra-promote-$GITHUB_RUN_ID"
+          for i in $(seq 1 240); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
+            case "$result" in
+              success) exit 0 ;;
+              ""|waiting) sleep 20 ;;
+              *) echo "::error::Infrastructure release verification failed"; exit 1 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for authenticated release"
+          exit 1
 
   bump-infra-rollback:
     needs: [parse-approval-comment]
@@ -1032,76 +560,61 @@ jobs:
       needs.parse-approval-comment.outputs.decision == 'approved' &&
       needs.parse-approval-comment.outputs.stage == 'rollback'
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      checks: read
+    name: clothme-request-v1 rollback ${{ needs.parse-approval-comment.outputs.image_tag }}
     outputs:
       image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: clothme-io/clothme_infra_kube
-          token: ${{ secrets.INFRA_REPO_PAT }}
-          ref: ${{ env.INFRA_BRANCH }}
-          path: infra
-
-      - name: Pin prod to rolled-back tag
+      - name: Await authenticated infrastructure result
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
         run: |
-          IFS=',' read -ra OVERLAYS <<< "${{ env.OVERLAY_PATHS_PROD }}"
-          for rel in "${OVERLAYS[@]}"; do
-            file="infra/${rel}/kustomization.yaml"
-            python3 infra/scripts/releases/pin.py pin "$file" "$TAG"
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
+          name="clothme-infra-rollback-$GITHUB_RUN_ID"
+          for i in $(seq 1 240); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
+            case "$result" in
+              success) exit 0 ;;
+              ""|waiting) sleep 20 ;;
+              *) echo "::error::Infrastructure release verification failed"; exit 1 ;;
+            esac
           done
+          echo "::error::Timed out waiting for authenticated release"
+          exit 1
 
-      - name: Commit and push
-        working-directory: infra
-        env:
-          TAG: ${{ needs.parse-approval-comment.outputs.image_tag }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::Tag already at $TAG"
-            exit 0
-          fi
-          git commit -m "rollback(${{ env.APP_NAME }}): $TAG -> prod"
-          git push origin "${{ env.INFRA_BRANCH }}"
 
-  prod-wait-healthy:
-    needs: [bump-infra-rollback]
-    if: needs.bump-infra-rollback.result == 'success'
+  verify-release-auth:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'verify-auth' && github.ref == 'refs/heads/main' && github.actor == 'clothme-io'
+    name: clothme-request-v1 verify
     runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      checks: read
     steps:
-      - name: Setup kubectl and argo rollouts plugin
-        run: |
-          curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o kubectl
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64 -o kubectl-argo-rollouts
-          chmod +x kubectl-argo-rollouts
-          sudo mv kubectl-argo-rollouts /usr/local/bin/kubectl-argo-rollouts
-
-      - name: Configure prod kubeconfig
+      - name: Await authenticated infrastructure result
         env:
-          PROD_KUBECONFIG: ${{ secrets.CLOTHME_PROD_KUBECONFIG }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -z "$PROD_KUBECONFIG" ]; then
-            echo "::error::Set repository secret CLOTHME_PROD_KUBECONFIG (clothme-prod kubeconfig)."
-            exit 1
-          fi
-          mkdir -p "$HOME/.kube"
-          umask 077
-          printf '%s' "$PROD_KUBECONFIG" > "$HOME/.kube/config"
-          chmod 600 "$HOME/.kube/config"
-          if ! kubectl --request-timeout=20s get rollouts.argoproj.io -n "${{ env.ROLLOUT_NAMESPACE }}" -o name; then
-            echo "::error::Cannot read production rollouts.argoproj.io. Check CLOTHME_PROD_KUBECONFIG credentials, Rancher access, and connectivity before retrying."
-            exit 1
-          fi
-
-      - name: Wait for git rollback rollout
-        run: |
-          echo "Waiting for Argo CD to sync rolled-back image (~3 min)..."
-          sleep 180
-          kubectl argo rollouts status ${{ env.ROLLOUT_NAME }} -n ${{ env.ROLLOUT_NAMESPACE }} --timeout 15m
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+          [[ "$TAG" =~ ^sha-[a-f0-9]{7,40}(-r[0-9]+-a[0-9]+)?$ ]]
+          name="clothme-infra-verify-$GITHUB_RUN_ID"
+          for i in $(seq 1 240); do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$name" --jq '.check_runs[] | select(.app.id == 6386407) | .conclusion // "waiting"' | head -1)
+            case "$result" in
+              success) exit 0 ;;
+              ""|waiting) sleep 20 ;;
+              *) echo "::error::Infrastructure release verification failed"; exit 1 ;;
+            esac
+          done
+          echo "::error::Timed out waiting for authenticated release"
+          exit 1
