@@ -271,6 +271,29 @@ jobs:
     outputs:
       image_tag: ${{ inputs.image_tag || needs.build.outputs.image_tag }}
     steps:
+      - name: Verify request origin
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+      - name: Mint status-only signal token
+        id: signal
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.RELEASE_SIGNAL_APP_ID }}
+          private-key: ${{ secrets.RELEASE_SIGNAL_APP_PRIVATE_KEY }}
+          owner: clothme-io
+          repositories: clothme_infra_kube
+          permission-statuses: write
+      - name: Notify infrastructure of this run
+        env:
+          GH_TOKEN: ${{ steps.signal.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Fixed historical anchor. Only the source and run ID cross the boundary.
+          gh api --silent --method POST repos/clothme-io/clothme_infra_kube/statuses/d482a47a4977a3badd5ea33cbbe5a870fdd7db0b \
+            -f state=success -f "context=clothme/pickup/v1/${GITHUB_REPOSITORY#*/}/$GITHUB_RUN_ID" \
+            -f "description=Release request notification only"
       - name: Await authenticated infrastructure result
         env:
           GH_TOKEN: ${{ github.token }}
@@ -453,6 +476,29 @@ jobs:
     outputs:
       image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
     steps:
+      - name: Verify request origin
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+      - name: Mint status-only signal token
+        id: signal
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.RELEASE_SIGNAL_APP_ID }}
+          private-key: ${{ secrets.RELEASE_SIGNAL_APP_PRIVATE_KEY }}
+          owner: clothme-io
+          repositories: clothme_infra_kube
+          permission-statuses: write
+      - name: Notify infrastructure of this run
+        env:
+          GH_TOKEN: ${{ steps.signal.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Fixed historical anchor. Only the source and run ID cross the boundary.
+          gh api --silent --method POST repos/clothme-io/clothme_infra_kube/statuses/d482a47a4977a3badd5ea33cbbe5a870fdd7db0b \
+            -f state=success -f "context=clothme/pickup/v1/${GITHUB_REPOSITORY#*/}/$GITHUB_RUN_ID" \
+            -f "description=Release request notification only"
       - name: Await authenticated infrastructure result
         env:
           GH_TOKEN: ${{ github.token }}
@@ -531,6 +577,29 @@ jobs:
     outputs:
       image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
     steps:
+      - name: Verify request origin
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+      - name: Mint status-only signal token
+        id: signal
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.RELEASE_SIGNAL_APP_ID }}
+          private-key: ${{ secrets.RELEASE_SIGNAL_APP_PRIVATE_KEY }}
+          owner: clothme-io
+          repositories: clothme_infra_kube
+          permission-statuses: write
+      - name: Notify infrastructure of this run
+        env:
+          GH_TOKEN: ${{ steps.signal.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Fixed historical anchor. Only the source and run ID cross the boundary.
+          gh api --silent --method POST repos/clothme-io/clothme_infra_kube/statuses/d482a47a4977a3badd5ea33cbbe5a870fdd7db0b \
+            -f state=success -f "context=clothme/pickup/v1/${GITHUB_REPOSITORY#*/}/$GITHUB_RUN_ID" \
+            -f "description=Release request notification only"
       - name: Await authenticated infrastructure result
         env:
           GH_TOKEN: ${{ github.token }}
@@ -567,6 +636,29 @@ jobs:
     outputs:
       image_tag: ${{ needs.parse-approval-comment.outputs.image_tag }}
     steps:
+      - name: Verify request origin
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+      - name: Mint status-only signal token
+        id: signal
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.RELEASE_SIGNAL_APP_ID }}
+          private-key: ${{ secrets.RELEASE_SIGNAL_APP_PRIVATE_KEY }}
+          owner: clothme-io
+          repositories: clothme_infra_kube
+          permission-statuses: write
+      - name: Notify infrastructure of this run
+        env:
+          GH_TOKEN: ${{ steps.signal.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Fixed historical anchor. Only the source and run ID cross the boundary.
+          gh api --silent --method POST repos/clothme-io/clothme_infra_kube/statuses/d482a47a4977a3badd5ea33cbbe5a870fdd7db0b \
+            -f state=success -f "context=clothme/pickup/v1/${GITHUB_REPOSITORY#*/}/$GITHUB_RUN_ID" \
+            -f "description=Release request notification only"
       - name: Await authenticated infrastructure result
         env:
           GH_TOKEN: ${{ github.token }}
@@ -598,6 +690,29 @@ jobs:
     permissions:
       checks: read
     steps:
+      - name: Verify request origin
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = clothme-io
+      - name: Mint status-only signal token
+        id: signal
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ secrets.RELEASE_SIGNAL_APP_ID }}
+          private-key: ${{ secrets.RELEASE_SIGNAL_APP_PRIVATE_KEY }}
+          owner: clothme-io
+          repositories: clothme_infra_kube
+          permission-statuses: write
+      - name: Notify infrastructure of this run
+        env:
+          GH_TOKEN: ${{ steps.signal.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Fixed historical anchor. Only the source and run ID cross the boundary.
+          gh api --silent --method POST repos/clothme-io/clothme_infra_kube/statuses/d482a47a4977a3badd5ea33cbbe5a870fdd7db0b \
+            -f state=success -f "context=clothme/pickup/v1/${GITHUB_REPOSITORY#*/}/$GITHUB_RUN_ID" \
+            -f "description=Release request notification only"
       - name: Await authenticated infrastructure result
         env:
           GH_TOKEN: ${{ github.token }}
