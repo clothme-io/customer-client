@@ -27,7 +27,7 @@ export function backendApiUrl(path) {
   return `${base}/v1${normalizedPath}`;
 }
 
-const BACKEND_PROBE_TIMEOUT_MS = 8000;
+const BACKEND_PROBE_TIMEOUT_MS = 1500;
 
 /** Lightweight reachability check for ops/debug (does not submit data). */
 export async function probeBackend() {
@@ -36,20 +36,22 @@ export async function probeBackend() {
     return { configured: false, reachable: false, status: null, error: "not_configured" };
   }
 
-  const url = backendApiUrl("/creator-applications");
+  const url = backendApiUrl("/ping");
   try {
     const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      method: "GET",
+      cache: "no-store",
+      redirect: "error",
+      headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(BACKEND_PROBE_TIMEOUT_MS),
     });
     const contentType = res.headers.get("content-type") || "";
     return {
       configured: true,
-      reachable: true,
+      reachable: res.ok && contentType.includes("application/json"),
       status: res.status,
       acceptsJson: contentType.includes("application/json"),
+      error: !res.ok ? "http_error" : !contentType.includes("application/json") ? "unexpected_content" : null,
       host: getBackendHost(),
     };
   } catch (error) {
