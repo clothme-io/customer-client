@@ -215,24 +215,6 @@ jobs:
       image_tag: ${{ steps.sha_tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - name: Verify isolated signed-out brand build against production
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD^)" = e9ecef2c8f6b1bf4a8e454ac4ff0901dadb334fd
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/release.yml
-          restore_blob() {
-            local file="$1" blob="$2"
-            gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 --decode > "$file"
-            test "$(git hash-object "$file")" = "$blob"
-            git add -- "$file"
-          }
-          restore_blob 'app/(webclient)/components/SizeResultsView.tsx' 6791396fdf8f7666f605e7f5caaceb9ff8ea9544
-          restore_blob 'app/(webclient)/lib/size-contract.ts' 06e1f199d5ac857cf968b58ff4cd3e72506e9372
-          test "$(git rev-parse "$(git write-tree):app")" = 050be02d15f9e5509afcdbeb3d3156527fc060ff
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
