@@ -1,5 +1,6 @@
 import { unstable_cache } from "next/cache";
-import { customerFetch } from "./api";
+import { cache } from "react";
+import { CustomerApiError, customerFetch } from "./api";
 import type {
   BrandPayload,
   AccountPerson,
@@ -231,10 +232,36 @@ export function shopCards(data: ShopResponseData | null): ShopCard[] {
   return data?.shopData ?? [];
 }
 
+// Share the public lookup between metadata and the page for this request only.
+const publishedBrand = cache(async (id: string): Promise<BrandPayload> => {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return {};
+  try {
+    const data = await customerFetch<PublicBrand & {
+      locations?: { city?: string; country?: string; isPrimary?: boolean }[];
+    }>(`/v1/catalog/brands/${id}`);
+    if (!data?.id || data.id.toLowerCase() !== id.toLowerCase()) return {};
+    const location = data.locations?.find((l) => l.isPrimary) ?? data.locations?.[0];
+    return {
+      brand: {
+        id: data.id,
+        name: data.name,
+        description: data.description,
+        logoUrl: data.logoUrl,
+        city: location?.city,
+        country: location?.country,
+      },
+    };
+  } catch (error) {
+    if (error instanceof CustomerApiError && [400, 404].includes(error.status)) return {};
+    throw error;
+  }
+});
+
 export async function fetchBrandDetail(
   id: string,
   session?: WebClientSession | null,
 ) {
+  if (!session?.accessToken) return publishedBrand(id);
   return customerFetch<BrandPayload>("/v1/catalog/brand-details", {
     accessToken: session?.accessToken,
     personId: session?.personId,
